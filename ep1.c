@@ -14,6 +14,7 @@
 #include <math.h>
 #include <time.h>
 #include <pthread.h>
+#include <sys/queue.h>
 
 pthread_mutex_t mutex;
 pthread_cond_t cond;
@@ -22,59 +23,79 @@ struct process {
 	char name[30];
 	int deadline; // Até quando o processo tem que acabar
 	int t0; // Quando o processo entrou
-	int dt; // Quanto tempo real deve ser usado
+	double dt; // Quanto tempo real deve ser usado
 };
 char current[30];
 
 // Código inspirado em https://stackoverflow.com/questions/78153121/how-can-i-make-a-program-run-for-a-given-amount-of-time-on-the-cpu-in-c
+// Isso daqui deve ser uma lista com o nome do processo e o quantum
+// Quem deve ficar responsável por ver se o quantum passou é essa thread, e não o escalonador
 void* dummy_thread(void* arguments) {
 	struct process* p = (struct process*) arguments;
+	double quantum = 0.95;
 
-	while (!strcmp(p->name, current))
-	    pthread_cond_wait(&cond, &mutex);
 
-	int seconds = p->dt;
 	struct timespec start, now;
 
-	clock_gettime(CLOCK_MONOTONIC, &start);
 
-	while (1) {
-		clock_gettime(CLOCK_MONOTONIC, &now);
+	while (p->dt > 0) {
+		pthread_mutex_lock(&mutex);
+		while (strcmp(p->name, current))
+			pthread_cond_wait(&cond, &mutex);
+		pthread_mutex_unlock(&mutex);
+		double elapsed = 0;
 
-		double elapsed =
-			(now.tv_sec - start.tv_sec) +
-			(now.tv_nsec - start.tv_nsec) / 1e9;
+		pthread_mutex_lock(&mutex);
+		while(elapsed < quantum && p->dt > 0){
+			clock_gettime(CLOCK_MONOTONIC, &start);
+			// trabalho artificial (evita otimização)
+			volatile double x = log10(p->dt + 1.0);
+			(void)x;
 
-		if (elapsed >= seconds)
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			elapsed +=(now.tv_sec - start.tv_sec)+(now.tv_nsec - start.tv_nsec) / 1e9;
+			p->dt -= (now.tv_sec - start.tv_sec)+(now.tv_nsec - start.tv_nsec) / 1e9;
+		}
+
+		if (p->dt < 0){
+			printf("*** O processo %s acabou.\n", p->name);
+			pthread_mutex_unlock(&mutex);
 			break;
+		}
+		pthread_cond_wait(&cond,&mutex);
+		pthread_mutex_unlock(&mutex);
 
-		// trabalho artificial (evita otimização)
-		volatile double x = log10(elapsed + 1.0);
-		(void)x;
 	}
+
+	return NULL;
 }
 
 int round_robin(struct process processes[], int num_processes){
-	
 	pthread_t threads[num_processes];
-	int thread_args[num_processes];
 	int ready_processes = num_processes;
-	double quantum = 0.4;
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
 
-	for(int i = 0; i < num_processes; i ++){
-		thread_args[i] = processes[i].dt;
-	}
 
 	for (int i = 0; i < num_processes; i++) {
 		printf("In main: Creating thread %d.\n", i);
-		pthread_create(&threads[i], NULL, dummy_thread, &thread_args[i]);
-		printf("In main: Thread %d has ended.\n", i);
+		pthread_create(&threads[i], NULL, dummy_thread, &processes[i]);
 	}
+
+	int process_index = 0;
 
 	// Nem sei o que tô fazendo, mas sinto que é algo assim
 	while(ready_processes){
-		sleep(quantum);
+		pthread_mutex_lock(&mutex);
+		process_index = (process_index+1)%ready_processes;
+		strcpy(current, processes[process_index].name);
+		printf("Rodando o processo %s\n",current);
+		printf("\t Tempo restante: %lf\n", processes[process_index].dt);
+		pthread_cond_broadcast(&cond);
+		pthread_mutex_unlock(&mutex);
 	}
+
+	// Precisa-se ver se a thread já finalizou (aí complica um pouco :c)
 
 
 	return 0;
@@ -122,7 +143,7 @@ int main(int argc, char* argv[]){
 
 
 	for(int i = 0; i < num_processes; i ++){
-		fscanf(trace, "%s %d %d %d",
+		fscanf(trace, "%s %d %d %lf",
 				processes[i].name,
 				&processes[i].deadline,
 				&processes[i].t0,
@@ -130,12 +151,16 @@ int main(int argc, char* argv[]){
 
 	}
 	fclose(trace);
+	for(int i = 0; i < num_processes; i ++){
+				printf("dt: %lf\n ",processes[i].dt);
+	}
 
 	// SHORTEST JOB FIRST ------------------------------------------------------------------------------------------
 	qsort(processes, num_processes, sizeof(struct process), compare_processes_by_dt);
 	//queue ready, running, blocked;
 
-	shortest_job_first(processes, num_processes);
+	//shortest_job_first(processes, num_processes);
+	round_robin(processes,num_processes);
 
 
 
