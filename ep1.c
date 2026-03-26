@@ -15,11 +15,25 @@
 #include <time.h>
 #include <pthread.h>
 
+pthread_mutex_t mutex;
+pthread_cond_t cond;
+
+struct process {
+	char name[30];
+	int deadline; // Até quando o processo tem que acabar
+	int t0; // Quando o processo entrou
+	int dt; // Quanto tempo real deve ser usado
+};
+char current[30];
 
 // Código inspirado em https://stackoverflow.com/questions/78153121/how-can-i-make-a-program-run-for-a-given-amount-of-time-on-the-cpu-in-c
-// 
 void* dummy_thread(void* arguments) {
-	int seconds = *((int*)arguments);
+	struct process* p = (struct process*) arguments;
+
+	while (!strcmp(p->name, current))
+	    pthread_cond_wait(&cond, &mutex);
+
+	int seconds = p->dt;
 	struct timespec start, now;
 
 	clock_gettime(CLOCK_MONOTONIC, &start);
@@ -40,12 +54,33 @@ void* dummy_thread(void* arguments) {
 	}
 }
 
-struct process {
-	char name[30];
-	int deadline; // Até quando o processo tem que acabar
-	int t0; // Quando o processo entrou
-	int dt; // Quanto tempo real deve ser usado
-};
+int round_robin(struct process processes[], int num_processes){
+	
+	pthread_t threads[num_processes];
+	int thread_args[num_processes];
+	int ready_processes = num_processes;
+	double quantum = 0.4;
+
+	for(int i = 0; i < num_processes; i ++){
+		thread_args[i] = processes[i].dt;
+	}
+
+	for (int i = 0; i < num_processes; i++) {
+		printf("In main: Creating thread %d.\n", i);
+		pthread_create(&threads[i], NULL, dummy_thread, &thread_args[i]);
+		printf("In main: Thread %d has ended.\n", i);
+	}
+
+	// Nem sei o que tô fazendo, mas sinto que é algo assim
+	while(ready_processes){
+		sleep(quantum);
+	}
+
+
+	return 0;
+}
+
+
 
 int compare_processes_by_dt(const void *a, const void *b){
 	const struct process *s1 = a;
@@ -71,18 +106,6 @@ int shortest_job_first(struct process processes[], int num_processes){
 	}
 	return 0;
 }
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
