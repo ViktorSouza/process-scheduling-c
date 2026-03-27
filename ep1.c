@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 // Aparentemente, precisa-se disso para o CLOCK_MONOTONIC funcionar.
+#define _GNU_SOURCE
 
 #include <string.h>
 #include <unistd.h>
@@ -14,7 +15,9 @@
 #include <math.h>
 #include <time.h>
 #include <pthread.h>
-#include <sys/queue.h>
+#include <sched.h>
+
+
 
 pthread_mutex_t mutex;
 pthread_cond_t cond;
@@ -48,16 +51,15 @@ void* dummy_thread(void* arguments) {
 		pthread_mutex_lock(&mutex);
 		while (strcmp(p->name, current))
 			pthread_cond_wait(&cond, &mutex);
-		double local_quantum = quantum;
 
-		while(local_quantum>0 && p->dt > 0){
+		while(p->quantum>0 && p->dt > 0){
 			clock_gettime(CLOCK_MONOTONIC, &start);
 			// trabalho artificial
 			volatile double x = log10(p->dt + 1.0);
 			(void)x;
 
 			clock_gettime(CLOCK_MONOTONIC, &now);
-			local_quantum -=(now.tv_sec - start.tv_sec)+(now.tv_nsec - start.tv_nsec) / 1e9;
+			p->quantum -=(now.tv_sec - start.tv_sec)+(now.tv_nsec - start.tv_nsec) / 1e9;
 			p->dt -= (now.tv_sec - start.tv_sec)+(now.tv_nsec - start.tv_nsec) / 1e9;
 		}
 
@@ -66,6 +68,7 @@ void* dummy_thread(void* arguments) {
 			pthread_cond_signal(&escalonador);
 			pthread_mutex_unlock(&mutex);
 			break;
+
 		}
 		pthread_cond_signal(&escalonador);
 		pthread_cond_wait(&cond,&mutex);
@@ -77,16 +80,16 @@ void* dummy_thread(void* arguments) {
 }
 
 int get_next_process_robin(struct process processes[], int num_processes, int current_index) {
-    int test_index = (current_index + 1) % num_processes;
+	int test_index = (current_index + 1) % num_processes;
 
-    for (int i = 0; i < num_processes; i++) {
-        if (processes[test_index].state != FINISHED && processes[test_index].dt > 0) {
-            return test_index;
-        }
-        test_index = (test_index + 1) % num_processes;
-    }
+	for (int i = 0; i < num_processes; i++) {
+		if (processes[test_index].state != FINISHED && processes[test_index].dt > 0) {
+			return test_index;
+		}
+		test_index = (test_index + 1) % num_processes;
+	}
 
-    return -1;
+	return -1;
 }
 
 int round_robin(struct process processes[], int num_processes){
@@ -95,10 +98,17 @@ int round_robin(struct process processes[], int num_processes){
 	struct timespec start, now;
 	clock_gettime(CLOCK_MONOTONIC, &start);
 
+	cpu_set_t cpuset;
+
+	CPU_ZERO(&cpuset);
+	CPU_SET(0, &cpuset);
+
 
 	for (int i = 0; i < num_processes; i++) {
+
 		printf("In main: Creating thread %d.\n", i);
 		pthread_create(&threads[i], NULL, dummy_thread, &processes[i]);
+		pthread_setaffinity_np(threads[i], sizeof(cpuset), &cpuset);
 	}
 
 	int process_index = 0;
@@ -106,16 +116,20 @@ int round_robin(struct process processes[], int num_processes){
 	// Nem sei o que tô fazendo, mas sinto que é algo assim
 	while(ready_processes){
 		pthread_mutex_lock(&mutex);
-		process_index = get_next_process_robin(processes, num_processes, process_index);
-		printf("Processo que vai rodar é o: %d\n",process_index);
-		if(process_index==-1){
-			printf("Todos acabaram");
-			break;
-		}
+		if(processes[process_index].quantum > 0){
 
-		strcpy(current, processes[process_index].name);
-		printf("Rodando o processo %s\n",current);
-		quantum = 0.3;
+		}else{
+			process_index = get_next_process_robin(processes, num_processes, process_index);
+			printf("Processo que vai rodar é o: %d\n",process_index);
+			if(process_index==-1){
+				printf("Todos acabaram");
+				break;
+			}
+
+			strcpy(current, processes[process_index].name);
+			printf("Rodando o processo %s\n",current);
+			processes[process_index].quantum = 0.3;
+		}
 		pthread_cond_broadcast(&cond);
 		pthread_cond_wait(&escalonador, &mutex);
 		printf("\t Tempo restante: %lf\n", processes[process_index].dt);
