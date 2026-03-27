@@ -18,56 +18,75 @@
 
 pthread_mutex_t mutex;
 pthread_cond_t cond;
+pthread_cond_t escalonador;
+enum States {RUNNING, READY,FINISHED};
 
 struct process {
 	char name[30];
 	int deadline; // Até quando o processo tem que acabar
 	int t0; // Quando o processo entrou
 	double dt; // Quanto tempo real deve ser usado
+	enum States state;
+	pthread_t thread_id;
+	double quantum;
 };
 char current[30];
+double quantum = 0.8;
 
 // Código inspirado em https://stackoverflow.com/questions/78153121/how-can-i-make-a-program-run-for-a-given-amount-of-time-on-the-cpu-in-c
 // Isso daqui deve ser uma lista com o nome do processo e o quantum
 // Quem deve ficar responsável por ver se o quantum passou é essa thread, e não o escalonador
+// OPA, ACHO QUE É MELHOR SIMULAR A VIDA REAL, NÉ? QUE TAL O ESCALONADOR CUIDAR DISSO?
 void* dummy_thread(void* arguments) {
 	struct process* p = (struct process*) arguments;
-	double quantum = 0.95;
-
 
 	struct timespec start, now;
 
 
 	while (p->dt > 0) {
+
 		pthread_mutex_lock(&mutex);
 		while (strcmp(p->name, current))
 			pthread_cond_wait(&cond, &mutex);
-		pthread_mutex_unlock(&mutex);
-		double elapsed = 0;
+		double local_quantum = quantum;
 
-		pthread_mutex_lock(&mutex);
-		while(elapsed < quantum && p->dt > 0){
+		while(local_quantum>0 && p->dt > 0){
 			clock_gettime(CLOCK_MONOTONIC, &start);
-			// trabalho artificial (evita otimização)
+			// trabalho artificial
 			volatile double x = log10(p->dt + 1.0);
 			(void)x;
 
 			clock_gettime(CLOCK_MONOTONIC, &now);
-			elapsed +=(now.tv_sec - start.tv_sec)+(now.tv_nsec - start.tv_nsec) / 1e9;
+			local_quantum -=(now.tv_sec - start.tv_sec)+(now.tv_nsec - start.tv_nsec) / 1e9;
 			p->dt -= (now.tv_sec - start.tv_sec)+(now.tv_nsec - start.tv_nsec) / 1e9;
 		}
 
 		if (p->dt < 0){
 			printf("*** O processo %s acabou.\n", p->name);
+			pthread_cond_signal(&escalonador);
 			pthread_mutex_unlock(&mutex);
 			break;
 		}
+		pthread_cond_signal(&escalonador);
 		pthread_cond_wait(&cond,&mutex);
 		pthread_mutex_unlock(&mutex);
 
 	}
 
 	return NULL;
+}
+
+int get_next_process_robin(struct process processes[], int num_processes, int current_index) {
+    int test_index = (current_index + 1) % num_processes;
+
+    for (int i = 0; i < num_processes; i++) {
+        if (processes[test_index].state != FINISHED && processes[test_index].dt > 0) {
+            return test_index;
+        }
+        test_index = (test_index + 1) % num_processes;
+    }
+
+    return -1;
 }
 
 int round_robin(struct process processes[], int num_processes){
@@ -87,15 +106,27 @@ int round_robin(struct process processes[], int num_processes){
 	// Nem sei o que tô fazendo, mas sinto que é algo assim
 	while(ready_processes){
 		pthread_mutex_lock(&mutex);
-		process_index = (process_index+1)%ready_processes;
+		process_index = get_next_process_robin(processes, num_processes, process_index);
+		printf("Processo que vai rodar é o: %d\n",process_index);
+		if(process_index==-1){
+			printf("Todos acabaram");
+			break;
+		}
+
 		strcpy(current, processes[process_index].name);
 		printf("Rodando o processo %s\n",current);
-		printf("\t Tempo restante: %lf\n", processes[process_index].dt);
+		quantum = 0.3;
 		pthread_cond_broadcast(&cond);
+		pthread_cond_wait(&escalonador, &mutex);
+		printf("\t Tempo restante: %lf\n", processes[process_index].dt);
 		pthread_mutex_unlock(&mutex);
 	}
 
+	pthread_mutex_unlock(&mutex);
 	// Precisa-se ver se a thread já finalizou (aí complica um pouco :c)
+	for(int i = 0; i < num_processes; i ++){
+		pthread_join(threads[i],NULL);
+	}
 
 
 	return 0;
@@ -137,6 +168,10 @@ int main(int argc, char* argv[]){
 	char *trace_path = argv[2];
 	char *result_path = argv[3];
 
+	pthread_mutex_init(&mutex,NULL);
+	pthread_cond_init(&cond,NULL);
+	pthread_cond_init(&escalonador,NULL);
+
 	FILE* trace  = fopen(trace_path, "r");
 	FILE* result  = fopen(result_path, "w");
 	struct process* processes = (struct process*) malloc(num_processes* sizeof(*processes));
@@ -148,11 +183,12 @@ int main(int argc, char* argv[]){
 				&processes[i].deadline,
 				&processes[i].t0,
 				&processes[i].dt);
+		processes[i].state = READY;
 
 	}
 	fclose(trace);
 	for(int i = 0; i < num_processes; i ++){
-				printf("dt: %lf\n ",processes[i].dt);
+		printf("dt: %lf\n ",processes[i].dt);
 	}
 
 	// SHORTEST JOB FIRST ------------------------------------------------------------------------------------------
