@@ -32,6 +32,7 @@ struct process {
 	enum States state;
 	pthread_t thread_id;
 	double quantum;
+	double finished_time;
 };
 char current[30];
 double quantum = 0.8;
@@ -55,8 +56,9 @@ void* dummy_thread(void* arguments) {
 		while(p->quantum>0 && p->dt > 0){
 			clock_gettime(CLOCK_MONOTONIC, &start);
 			// trabalho artificial
-			volatile double x = log10(p->dt + 1.0);
-			(void)x;
+			for(int i = 0; i < 1000; i ++) {
+				volatile double x = log10(p->dt + 1.0);
+			}
 
 			clock_gettime(CLOCK_MONOTONIC, &now);
 			p->quantum -=(now.tv_sec - start.tv_sec)+(now.tv_nsec - start.tv_nsec) / 1e9;
@@ -79,79 +81,138 @@ void* dummy_thread(void* arguments) {
 	return NULL;
 }
 
-int get_next_process_robin(struct process processes[], int num_processes, int current_index) {
-	int test_index = (current_index + 1) % num_processes;
+struct queue {
+	struct process* value;
+	struct queue *next; 
+};
 
-	for (int i = 0; i < num_processes; i++) {
-		if (processes[test_index].state != FINISHED && processes[test_index].dt > 0) {
-			return test_index;
-		}
-		test_index = (test_index + 1) % num_processes;
+
+void add_to_queue(struct queue **queue, struct process* value) {
+	struct queue *new_value = malloc(sizeof(struct queue));
+	if (new_value == NULL) return;
+
+	new_value->value = value;
+	new_value->next = NULL;
+
+	// Caso fila vazia
+	if (*queue == NULL) {
+		*queue = new_value;
+		return;
 	}
 
-	return -1;
+	struct queue *current = *queue;
+	while (current->next != NULL) {
+		current = current->next;
+	}
+
+	current->next = new_value;
 }
 
-int round_robin(struct process processes[], int num_processes){
-	pthread_t threads[num_processes];
-	int ready_processes = num_processes;
-	struct timespec start, now;
-	clock_gettime(CLOCK_MONOTONIC, &start);
 
-	cpu_set_t cpuset;
-
-	CPU_ZERO(&cpuset);
-	CPU_SET(0, &cpuset);
-
-
-	for (int i = 0; i < num_processes; i++) {
-
-		printf("In main: Creating thread %d.\n", i);
-		pthread_create(&threads[i], NULL, dummy_thread, &processes[i]);
-		pthread_setaffinity_np(threads[i], sizeof(cpuset), &cpuset);
+struct process* pop_from_queue(struct queue **queue) {
+	if (*queue == NULL) {
+		return NULL;
 	}
 
-	int process_index = 0;
+	struct queue *temp = *queue;
 
-	// Nem sei o que tô fazendo, mas sinto que é algo assim
-	while(ready_processes){
+	struct process* value = temp->value;
+
+	*queue = temp->next;
+
+	free(temp);
+
+	return value;
+}
+
+
+int round_robin(struct process processes[], int num_processes) {
+	struct queue* entrada = NULL;
+	struct queue* ready = NULL;
+	struct process* running = NULL;
+	struct timespec sim_start, sim_now;
+	int processos_finalizados = 0;
+	int total_preempcoes = 0;
+
+	// Adiciona todos os processos na fila de entrada (com o nome waiting)
+	for (int i = 0; i < num_processes; i++) {
+		add_to_queue(&entrada, &processes[i]);
+	}
+
+	// Timestamp do início da simulação
+	clock_gettime(CLOCK_MONOTONIC, &sim_start);
+
+	while (processos_finalizados < num_processes) {
 		pthread_mutex_lock(&mutex);
-		if(processes[process_index].quantum > 0){
 
-		}else{
-			process_index = get_next_process_robin(processes, num_processes, process_index);
-			printf("Processo que vai rodar é o: %d\n",process_index);
-			if(process_index==-1){
-				printf("Todos acabaram");
-				break;
+		// Atualiza o relógio e move quem "chegou" para a fila "ready"
+		clock_gettime(CLOCK_MONOTONIC, &sim_now);
+		double tempo_atual = (sim_now.tv_sec - sim_start.tv_sec) + 
+			(sim_now.tv_nsec - sim_start.tv_nsec) / 1e9;
+
+		while (entrada != NULL && entrada->value->t0 <= tempo_atual) {
+			struct process* p = pop_from_queue(&entrada);
+
+			// Cria a thread apenas quando o processo "chega"
+			pthread_create(&p->thread_id, NULL, dummy_thread, p);
+			cpu_set_t cpuset;
+			CPU_ZERO(&cpuset);
+			CPU_SET(0, &cpuset);
+			pthread_setaffinity_np(p->thread_id, sizeof(cpu_set_t), &cpuset);
+
+				add_to_queue(&ready, p);
+			printf("[%.2fs] Processo %s chegou.\n", tempo_atual, p->name);
+		}
+
+		if (running == NULL || running->quantum <= 0 || running->dt <= 0) {
+			if (running != NULL) {
+				if (running->dt <= 0) {
+					processos_finalizados++;
+					// TODO escrever no result.txt (ou em qualquer arquivo que o usuário passou)
+				} else {
+					// Opa, uma preempção
+					printf("Preempção do %s em %lf\n", current,tempo_atual);
+					total_preempcoes++;
+					add_to_queue(&ready, running);
+				}
 			}
 
-			strcpy(current, processes[process_index].name);
-			printf("Rodando o processo %s\n",current);
-			processes[process_index].quantum = 0.3;
+			running = pop_from_queue(&ready);
+			if (running != NULL) {
+				strcpy(current, running->name);
+				running->quantum = 0.3;
+			} else {
+				//Nenhum processo pronto ainda
+				strcpy(current, ""); 
+			}
 		}
+
 		pthread_cond_broadcast(&cond);
-		pthread_cond_wait(&escalonador, &mutex);
-		printf("\t Tempo restante: %lf\n", processes[process_index].dt);
+
+		// Se a CPU está ociosa, não espera a thread
+		if (running != NULL) {
+			pthread_cond_wait(&escalonador, &mutex);
+		} else {
+			pthread_mutex_unlock(&mutex);
+			usleep(10000); // Espera 10ms antes de checar a entrada de novo (professor tinha citado algo parecido com isso)
+			continue;
+		}
+
 		pthread_mutex_unlock(&mutex);
 	}
-
-	pthread_mutex_unlock(&mutex);
-	// Precisa-se ver se a thread já finalizou (aí complica um pouco :c)
-	for(int i = 0; i < num_processes; i ++){
-		pthread_join(threads[i],NULL);
-	}
-
-
-	return 0;
+	return total_preempcoes;
 }
-
 
 
 int compare_processes_by_dt(const void *a, const void *b){
 	const struct process *s1 = a;
 	const struct process *s2 = b;
 	return (s1->dt > s2->dt) - (s1->dt < s2->dt);
+}
+int compare_t0(const void *a, const void *b) {
+	struct process *p1 = (struct process *)a;
+	struct process *p2 = (struct process *)b;
+	return p1->t0 - p2->t0;
 }
 
 
@@ -206,7 +267,8 @@ int main(int argc, char* argv[]){
 	}
 
 	// SHORTEST JOB FIRST ------------------------------------------------------------------------------------------
-	qsort(processes, num_processes, sizeof(struct process), compare_processes_by_dt);
+	//qsort(processes, num_processes, sizeof(struct process), compare_processes_by_dt);
+	qsort(processes,num_processes,sizeof(struct process),compare_t0);
 	//queue ready, running, blocked;
 
 	//shortest_job_first(processes, num_processes);
