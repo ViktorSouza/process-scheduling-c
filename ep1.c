@@ -282,7 +282,7 @@ void schedule_next(priority_queue* ready, int i, int algo_tipo){
 
 	}}
 
-int round_robin(int num_cores, struct process processes[], int num_processes, FILE* result) {
+int init_simulation(int num_cores, struct process processes[], int num_processes, FILE* result, int algo_tipo) {
 	running_on_core = malloc(num_cores * sizeof(struct process*));
 	for (int i = 0; i < num_cores; i++) running_on_core[i] = NULL;
 
@@ -312,24 +312,24 @@ int round_robin(int num_cores, struct process processes[], int num_processes, FI
 		double tempo_atual = (sim_now.tv_sec - sim_start.tv_sec) + 
 			(sim_now.tv_nsec - sim_start.tv_nsec) / 1e9;
 
-		check_arrivals(entrada, ready, tempo_atual);
+		check_arrivals(entrada, ready, tempo_atual); // Não precisa saber o tipo de algoritmo pois é igual para todos
 
 		// Se não tem ninguém rodando ou o processo acabou ou não tem mais quantum
 		// Nesse caso, temos que atualizar o running para (se para todo)
 		for(int i = 0; i < num_cores; i++){
-			if(needs_reschedule(running_on_core[i], 1)){
+			if(needs_reschedule(running_on_core[i], algo_tipo)){
 				// Handle preemption
 				if (running_on_core[i] != NULL) {
 					if (running_on_core[i]->dt <= 0) {
 						handle_finish(result, i, tempo_atual);
 					} else {
 						running_on_core[i]->last_ready_entry = tempo_atual;
-						handle_preemption(ready, i, &total_preempcoes, tempo_atual);
+						handle_preemption(ready, i, &total_preempcoes, tempo_atual,algo_tipo);
 					}
 				}
 
 				// Schedule next
-				schedule_next(ready, i, 1);
+				schedule_next(ready, i, algo_tipo);
 			}
 		}
 		pthread_cond_broadcast(&cond);
@@ -355,74 +355,6 @@ int round_robin(int num_cores, struct process processes[], int num_processes, FI
 }
 
 
-// SINTO QUE TEM MUITO CÓDIGO SE REPETINDO AQUI, VOU FATORAR
-int shortest_job_first(int num_cores, struct process processes[], int num_processes, FILE* result){
-	// Coloquei como variáveis globais (o que faz sentido, né?... ou não?)
-	priority_queue* entrada = create_pq(num_processes, compare_t0);
-	priority_queue* ready = create_pq(num_processes, compare_processes_by_dt);
-	// Aqui, mudei de running (um só) para uma array de núcleos (core/kernel/основной/πυρήνας)
-	running_on_core = malloc(num_cores * sizeof(struct process*));
-	for (int i = 0; i < num_cores; i++) running_on_core[i] = NULL;
-
-	struct timespec sim_start, sim_now;
-
-	// Adiciona todos os processos na fila de entrada (com o nome waiting)
-	for (int i = 0; i < num_processes; i++) {
-		push_pq(entrada, &processes[i]);
-	}
-
-	// Timestamp do início da simulação
-	clock_gettime(CLOCK_MONOTONIC, &sim_start);
-
-	while (processos_finalizados < num_processes) {
-		pthread_mutex_lock(&mutex);
-
-		// Atualiza o relógio e move quem "chegou" para a fila "ready"
-		clock_gettime(CLOCK_MONOTONIC, &sim_now);
-		double tempo_atual = (sim_now.tv_sec - sim_start.tv_sec) + 
-			(sim_now.tv_nsec - sim_start.tv_nsec) / 1e9;
-
-		check_arrivals(entrada, ready, tempo_atual);
-
-		// Se não tem ninguém rodando ou o processo acabou ou não tem mais quantum
-		for(int i = 0; i < num_cores; i++){
-			;
-			if(needs_reschedule(running_on_core[i], 0)){
-				// Handle preemption
-				if (running_on_core[i] != NULL) {
-					if (running_on_core[i]->dt <= 0) {
-						handle_finish(result, i, tempo_atual);
-					} else {
-						// Opa, uma preempção! AQUI NÃO PODE TER!!!!!!!!!
-					}
-				}
-
-				// Schedule next
-				schedule_next(ready, i, 0);
-			}
-		}
-		pthread_cond_broadcast(&cond);
-
-		// Se a CPU está ociosa, não espera a thread
-		int cores_ativos = 0;
-		for(int i = 0; i < num_cores; i++) if(running_on_core[i] != NULL) cores_ativos++;
-
-		if (cores_ativos > 0) {
-			// TODO adicionar while aqui
-			pthread_cond_wait(&escalonador, &mutex);
-		} else {
-			pthread_mutex_unlock(&mutex);
-			usleep(10000); // Espera 10ms antes de checar a entrada de novo (professor tinha citado algo parecido com isso)
-			continue;
-		}
-
-		pthread_mutex_unlock(&mutex);
-	}
-	fprintf(result, "%d\n", total_preempcoes);
-	free(running_on_core);
-	return total_preempcoes;
-
-}
 
 
 
@@ -461,7 +393,7 @@ int main(int argc, char* argv[]){
 
 	int num_cores = sysconf(_SC_NPROCESSORS_ONLN);
 	//shortest_job_first(num_cores,processes,num_processes,result);
-	round_robin(num_cores,processes,num_processes,result);
+	init_simulation(num_cores,processes,num_processes,result,0);
 
 
 
