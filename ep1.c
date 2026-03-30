@@ -125,8 +125,122 @@ struct process* pop_from_queue(struct queue **queue) {
 	return value;
 }
 
+// Coloquei como variáveis globais (o que faz sentido, né?... ou não?)
+struct queue* entrada = NULL;
+struct queue* ready = NULL;
+// Aqui, mudei de running (um só) para uma array de núcleos (core/kernel/основной/πυρήνας)
+struct process** running_on_core = NULL;
+int processos_finalizados = 0;
+int total_preempcoes = 0;
 
-int round_robin(struct process processes[], int num_processes) {
+int round_robin(int num_cores,struct process processes[], int num_processes) {
+	// TODO implementar o negócio de usar vários núcleos	
+	running_on_core =  malloc(num_cores * sizeof(*processes));
+	struct timespec sim_start, sim_now;
+
+	// Adiciona todos os processos na fila de entrada (com o nome waiting)
+	for (int i = 0; i < num_processes; i++) {
+		add_to_queue(&entrada, &processes[i]);
+	}
+
+	// Timestamp do início da simulação
+	clock_gettime(CLOCK_MONOTONIC, &sim_start);
+
+	while (processos_finalizados < num_processes) {
+		pthread_mutex_lock(&mutex);
+
+		// Atualiza o relógio e move quem "chegou" para a fila "ready"
+		clock_gettime(CLOCK_MONOTONIC, &sim_now);
+		double tempo_atual = (sim_now.tv_sec - sim_start.tv_sec) + 
+			(sim_now.tv_nsec - sim_start.tv_nsec) / 1e9;
+
+		while (entrada != NULL && entrada->value->t0 <= tempo_atual) {
+			struct process* p = pop_from_queue(&entrada);
+
+			// Cria a thread apenas quando o processo "chega"
+			pthread_create(&p->thread_id, NULL, dummy_thread, p);
+			cpu_set_t cpuset;
+			CPU_ZERO(&cpuset);
+			CPU_SET(0, &cpuset);
+			pthread_setaffinity_np(p->thread_id, sizeof(cpu_set_t), &cpuset);
+
+			add_to_queue(&ready, p);
+			printf("[%.2fs] Processo %s chegou.\n", tempo_atual, p->name);
+		}
+
+		// Se não tem ninguém rodando ou o processo acabou ou não tem mais quantum
+		// Nesse caso, temos que atualizar o running para (se para todo)
+		// Ou seja, temos que criar uma função parecida com get_available_core, que retorna null se n tiver (resolveu o primeiro caso)
+		// ******
+		// Pensei melhor, e seria mais fácil criar um loop, pois, dessa forma, podemos encontrar cada processo que satisfaz pelo menos um desses requisitos :D
+		//
+		// Agora, falta fazer outras coisas: o running não pode ser do jeito que está, pois temos que mandar mais de um processo rodar ao mesmo tempo!
+		for(int i = 0; i < num_cores; i++){
+			struct process* running = running_on_core[i];
+			if(running == NULL || running->quantum <= 0 || running->dt <= 0){
+				if (running != NULL) {
+					if (running->dt <= 0) {
+						processos_finalizados++;
+						// TODO escrever no result.txt (ou em qualquer arquivo que o usuário passou)
+					} else {
+						// Opa, uma preempção
+						printf("Preempção do %s em %lf\n", current,tempo_atual);
+						total_preempcoes++;
+						add_to_queue(&ready, running);
+					}
+				}
+
+				running = pop_from_queue(&ready);
+				// TODO colocar running na thread em que ela deve estar
+				// TODO checar se essa lógica está correta
+				if (running != NULL) {
+
+					cpu_set_t cpuset;
+					CPU_ZERO(&cpuset);
+					CPU_SET(i, &cpuset);
+					pthread_setaffinity_np(running->thread_id, sizeof(cpu_set_t), &cpuset);
+					strcpy(current, running->name);
+					running->quantum = 0.3;
+				} else {
+					//Nenhum processo pronto ainda
+					strcpy(current, ""); 
+				}
+			}
+
+		}
+		pthread_cond_broadcast(&cond);
+
+		// Se a CPU está ociosa, não espera a thread
+		if (running != NULL) {
+			pthread_cond_wait(&escalonador, &mutex);
+		} else {
+			pthread_mutex_unlock(&mutex);
+			usleep(10000); // Espera 10ms antes de checar a entrada de novo (professor tinha citado algo parecido com isso)
+			continue;
+		}
+
+		pthread_mutex_unlock(&mutex);
+	}
+	return total_preempcoes;
+}
+
+
+int compare_processes_by_dt(const void *a, const void *b){
+	const struct process *s1 = a;
+	const struct process *s2 = b;
+	return (s1->dt > s2->dt) - (s1->dt < s2->dt);
+}
+
+int compare_t0(const void *a, const void *b) {
+	struct process *p1 = (struct process *)a;
+	struct process *p2 = (struct process *)b;
+	return p1->t0 - p2->t0;
+}
+
+
+int shortest_job_first(struct process processes[], int num_processes){
+	// Seguirá a mesma lógica do Round Robin (praticamente, esse é um Round Robin com quantum infinito)
+	qsort(processes, num_processes, sizeof(struct process), compare_processes_by_dt);
 	struct queue* entrada = NULL;
 	struct queue* ready = NULL;
 	struct process* running = NULL;
@@ -160,7 +274,7 @@ int round_robin(struct process processes[], int num_processes) {
 			CPU_SET(0, &cpuset);
 			pthread_setaffinity_np(p->thread_id, sizeof(cpu_set_t), &cpuset);
 
-				add_to_queue(&ready, p);
+			add_to_queue(&ready, p);
 			printf("[%.2fs] Processo %s chegou.\n", tempo_atual, p->name);
 		}
 
@@ -204,37 +318,6 @@ int round_robin(struct process processes[], int num_processes) {
 }
 
 
-int compare_processes_by_dt(const void *a, const void *b){
-	const struct process *s1 = a;
-	const struct process *s2 = b;
-	return (s1->dt > s2->dt) - (s1->dt < s2->dt);
-}
-int compare_t0(const void *a, const void *b) {
-	struct process *p1 = (struct process *)a;
-	struct process *p2 = (struct process *)b;
-	return p1->t0 - p2->t0;
-}
-
-
-int shortest_job_first(struct process processes[], int num_processes){
-
-	pthread_t threads[num_processes];
-	int thread_args[num_processes];
-
-	for(int i = 0; i < num_processes; i ++){
-		thread_args[i] = processes[i].dt;
-	}
-
-	for (int i = 0; i < num_processes; i++) {
-		printf("In main: Creating thread %d.\n", i);
-		pthread_create(&threads[i], NULL, dummy_thread, &thread_args[i]);
-		pthread_join(threads[i], NULL);
-		printf("In main: Thread %d has ended.\n", i);
-	}
-	return 0;
-}
-
-
 
 
 int main(int argc, char* argv[]){
@@ -272,7 +355,8 @@ int main(int argc, char* argv[]){
 	//queue ready, running, blocked;
 
 	//shortest_job_first(processes, num_processes);
-	round_robin(processes,num_processes);
+	int num_cores = sysconf(_SC_NPROCESSORS_ONLN);
+	round_robin(num_cores,processes,num_processes);
 
 
 
