@@ -127,10 +127,10 @@ void sift_down(priority_queue *pq, int idx) {
 }
 
 void push_pq(priority_queue *pq, struct process *p) {
-    if (pq->size >= pq->capacity) return; 
-    pq->data[pq->size] = p;
-    sift_up(pq, pq->size);
-    pq->size++;
+	if (pq->size >= pq->capacity) return; 
+	pq->data[pq->size] = p;
+	sift_up(pq, pq->size);
+	pq->size++;
 }
 
 struct process* pop_pq(priority_queue *pq) {
@@ -195,18 +195,19 @@ void* dummy_thread(void* arguments) {
 
 
 void check_arrivals(priority_queue* entrada, priority_queue* ready, double tempo_atual){
+	// usei um cheat (acessei a PQ sem usar as funções) pq era mais fácil :D
 	while (entrada->size > 0 && entrada->data[0]->t0 <= tempo_atual) {
 		struct process* p = pop_pq(entrada);
 
-		// Cria a thread apenas quando o processo "chega"
+		// cria a thread apenas quando o processo "chega"
 		pthread_create(&p->thread_id, NULL, dummy_thread, p);
-
 		cpu_set_t cpuset;
 		CPU_ZERO(&cpuset);
 		CPU_SET(0, &cpuset);
 		pthread_setaffinity_np(p->thread_id, sizeof(cpu_set_t), &cpuset);
 
 		push_pq(ready, p);
+
 		printf("[%.2fs] Processo %s chegou.\n", tempo_atual, p->name);
 	}
 
@@ -224,35 +225,62 @@ int needs_reschedule(struct process* p, int algo_tipo){
 	}
 }
 
-void handle_preemption(priority_queue* ready, int i, int* total_preemcoes, double tempo_atual){
+void handle_preemption(priority_queue* ready, int i, int* total_preemcoes, double tempo_atual,int algo_tipo){
 	// Opa, uma preempção
 	// Vale destacar que, se só existir um processo existente, ele será movido para a fila de prontos e, logo em seguida, será colocado na fila de execução novamente.
-	printf("Preempção do %s em %lf\n", 
-			running_on_core[i]->name,
-			tempo_atual);
-	total_preempcoes++;
-	push_pq(ready, running_on_core[i]);
-	running_on_core[i] = NULL;
+	switch (algo_tipo){
+		case 0:
+			break; // Não tem preempção
+		case 1:
+			printf("Preempção do %s em %lf\n", 
+					running_on_core[i]->name,
+					tempo_atual);
+			total_preempcoes++;
+			push_pq(ready, running_on_core[i]);
+			running_on_core[i] = NULL;
+			break;
 
-
-}
-void schedule_next(priority_queue* ready, int i, int algo_tipo){
-	if (running_on_core[i] == NULL) {
-		struct process* next = pop_pq(ready);
-		// Achou um núcleo livre!
-		if(next!= NULL){
-			next->cpu_id = i;
-			next->quantum = 0.3;
-			running_on_core[i] = next;
-
-			cpu_set_t cpuset;
-			CPU_ZERO(&cpuset);
-			CPU_SET(i, &cpuset);
-			pthread_setaffinity_np(running_on_core[i]->thread_id, sizeof(cpu_set_t), &cpuset);
-		}
 	}
-
 }
+
+void schedule_next(priority_queue* ready, int i, int algo_tipo){
+	switch(algo_tipo){
+		case 0:
+			if (running_on_core[i] == NULL) {
+				struct process* next = pop_pq(ready);
+				// Achou um núcleo livre!
+				if(next!= NULL){
+					next->cpu_id = i;
+					next->quantum = INT_MAX;
+					running_on_core[i] = next;
+
+					cpu_set_t cpuset;
+					CPU_ZERO(&cpuset);
+					CPU_SET(i, &cpuset);
+					pthread_setaffinity_np(running_on_core[i]->thread_id, sizeof(cpu_set_t), &cpuset);
+				}
+			}
+			break;
+
+		case 1:	
+			if (running_on_core[i] == NULL) {
+				struct process* next = pop_pq(ready);
+				// Achou um núcleo livre!
+				if(next!= NULL){
+					next->cpu_id = i;
+					next->quantum = 0.3;
+					running_on_core[i] = next;
+
+					cpu_set_t cpuset;
+					CPU_ZERO(&cpuset);
+					CPU_SET(i, &cpuset);
+					pthread_setaffinity_np(running_on_core[i]->thread_id, sizeof(cpu_set_t), &cpuset);
+				}
+			}
+			break;
+
+
+	}}
 
 int round_robin(int num_cores, struct process processes[], int num_processes, FILE* result) {
 	running_on_core = malloc(num_cores * sizeof(struct process*));
@@ -263,7 +291,7 @@ int round_robin(int num_cores, struct process processes[], int num_processes, FI
 	//else if (algo_tipo == 2) cmp_ready = compare_priority;
 	//else cmp_ready = compare_processes_by_dt;
 	cmp_ready = compare_round_robin;
-	priority_queue* entrada = create_pq(num_processes, cmp_ready);
+	priority_queue* entrada = create_pq(num_processes, compare_t0);
 	priority_queue* ready = create_pq(num_processes, cmp_ready);
 
 	struct timespec sim_start, sim_now;
@@ -306,7 +334,7 @@ int round_robin(int num_cores, struct process processes[], int num_processes, FI
 		}
 		pthread_cond_broadcast(&cond);
 
-		// Se a CPU está ociosa, não espera a thread
+		// Se a CPU está ociosa, não espera a thread;
 		int cores_ativos = 0;
 		for(int i = 0; i < num_cores; i++) if(running_on_core[i] != NULL) cores_ativos++;
 
@@ -354,54 +382,23 @@ int shortest_job_first(int num_cores, struct process processes[], int num_proces
 		double tempo_atual = (sim_now.tv_sec - sim_start.tv_sec) + 
 			(sim_now.tv_nsec - sim_start.tv_nsec) / 1e9;
 
-		while (
-
-				entrada->size > 0 && entrada->data[0]->t0 <= tempo_atual
-		      ) {
-			struct process* p = pop_pq(entrada);
-
-			// Cria a thread apenas quando o processo "chega"
-			pthread_create(&p->thread_id, NULL, dummy_thread, p);
-			cpu_set_t cpuset;
-			CPU_ZERO(&cpuset);
-			CPU_SET(0, &cpuset);
-			pthread_setaffinity_np(p->thread_id, sizeof(cpu_set_t), &cpuset);
-
-			push_pq(ready, p);
-
-			printf("[%.2fs] Processo %s chegou.\n", tempo_atual, p->name);
-		}
+		check_arrivals(entrada, ready, tempo_atual);
 
 		// Se não tem ninguém rodando ou o processo acabou ou não tem mais quantum
 		for(int i = 0; i < num_cores; i++){
-
-			if(running_on_core[i] == NULL || running_on_core[i]->quantum <= 0 || running_on_core[i]->dt <= 0){
+			;
+			if(needs_reschedule(running_on_core[i], 0)){
+				// Handle preemption
 				if (running_on_core[i] != NULL) {
 					if (running_on_core[i]->dt <= 0) {
-						processos_finalizados++;
 						handle_finish(result, i, tempo_atual);
-
-						running_on_core[i] = NULL;
-						// TODO escrever no result.txt (ou em qualquer arquivo que o usuário passou)
 					} else {
 						// Opa, uma preempção! AQUI NÃO PODE TER!!!!!!!!!
 					}
 				}
 
-				if (running_on_core[i] == NULL) {
-					struct process* next = pop_pq(ready);
-					// Achou um núcleo livre!
-					if(next!= NULL){
-						next->cpu_id = i;
-						next->quantum = INT_MAX;
-						running_on_core[i] = next;
-
-						cpu_set_t cpuset;
-						CPU_ZERO(&cpuset);
-						CPU_SET(i, &cpuset);
-						pthread_setaffinity_np(running_on_core[i]->thread_id, sizeof(cpu_set_t), &cpuset);
-					}
-				}
+				// Schedule next
+				schedule_next(ready, i, 0);
 			}
 		}
 		pthread_cond_broadcast(&cond);
@@ -456,13 +453,11 @@ int main(int argc, char* argv[]){
 	}
 	fclose(trace);
 	for(int i = 0; i < num_processes; i ++){
-		printf("dt: %lf\n ",processes[i].dt);
+		printf("dt: %lf\n, t0: %d",processes[i].dt, processes[i].t0);
 	}
 
-	// SHORTEST JOB FIRST ------------------------------------------------------------------------------------------
 	//qsort(processes, num_processes, sizeof(struct process), compare_processes_by_dt);
-	qsort(processes,num_processes,sizeof(struct process),compare_t0);
-	//queue ready, running, blocked;
+	//qsort(processes,num_processes,sizeof(struct process),compare_t0);
 
 	int num_cores = sysconf(_SC_NPROCESSORS_ONLN);
 	//shortest_job_first(num_cores,processes,num_processes,result);
