@@ -82,9 +82,12 @@ int compare_round_robin(const void *a, const void *b) {
 int compare_priority(const void *a, const void *b) {
 	struct process *p1 = (struct process *)a;
 	struct process *p2 = (struct process *)b;
-	return p1->deadline - p2->deadline;
-}
 
+	// O que tem o menor deadline absoluto tem maior prioridade (fica no topo do Min-Heap)
+	if (p1->deadline < p2->deadline) return -1;
+	if (p1->deadline > p2->deadline) return 1;
+	return 0;
+}
 
 priority_queue* create_pq(int capacity,compare_func comp) {
 	priority_queue *pq = malloc(sizeof(priority_queue));
@@ -246,12 +249,24 @@ void handle_preemption(priority_queue* ready, int i, int* total_preemcoes, doubl
 			push_pq(ready, running_on_core[i]);
 			running_on_core[i] = NULL;
 			break;
+		case 3:
+			printf("[%.2fs] Preempção do %s\n", 
+					tempo_atual,
+					running_on_core[i]->name);
+			// Tira o núcleo dele
+			running_on_core[i]->cpu_id = -1;
+			running_on_core[i]->last_ready_entry = tempo_atual;
+
+			total_preempcoes++;
+			push_pq(ready, running_on_core[i]);
+			running_on_core[i] = NULL;
+			break;
 		default: break;
 
 	}
 }
 
-void schedule_next(priority_queue* ready, int i, int algo_tipo){
+void schedule_next(priority_queue* ready, int i, int algo_tipo, double tempo_atual){
 	switch(algo_tipo){
 		case 1:
 			if (running_on_core[i] == NULL) {
@@ -284,7 +299,12 @@ void schedule_next(priority_queue* ready, int i, int algo_tipo){
 				struct process* next = pop_pq(ready);
 				// Achou um núcleo livre!
 				if(next!= NULL){
-					next->quantum = 0.1;
+					double folga = next->deadline - tempo_atual;
+					if (folga <= 0) {
+						next->quantum = 0.1; // Se já atrasou, dá um tiquinho de tempo só para ele tentar acabar (já era, irmão, deixa pra os outros aí)
+					} else {
+						next->quantum = folga;
+					}
 					running_on_core[i] = next;
 					next->cpu_id = i;
 
@@ -350,7 +370,7 @@ int init_simulation(int num_cores, struct process processes[], int num_processes
 					}
 				}
 
-				schedule_next(ready, i, algo_tipo);
+				schedule_next(ready, i, algo_tipo,tempo_atual);
 			}
 		}
 
@@ -360,17 +380,17 @@ int init_simulation(int num_cores, struct process processes[], int num_processes
 		// Conta cores livres
 		//int cores_inativos = 0;
 		//for (int i = 0; i < num_cores; i++)
-			//if (running_on_core[i] == NULL)
-				//cores_inativos++;
+		//if (running_on_core[i] == NULL)
+		//cores_inativos++;
 
 		// Espera enquanto TODOS os cores estão ocupados
 		//while (cores_inativos == 0 && processos_finalizados < num_processes) {
-			//pthread_cond_wait(&escalonador, &mutex);
+		//pthread_cond_wait(&escalonador, &mutex);
 
-			//cores_inativos = 0;
-			//for (int i = 0; i < num_cores; i++)
-				//if (running_on_core[i] == NULL)
-					//cores_inativos++;
+		//cores_inativos = 0;
+		//for (int i = 0; i < num_cores; i++)
+		//if (running_on_core[i] == NULL)
+		//cores_inativos++;
 		//}
 
 		pthread_mutex_unlock(&mutex);
