@@ -28,7 +28,6 @@ pthread_cond_t escalonador;
 struct process** running_on_core = NULL;
 int processos_finalizados = 0;
 int total_preempcoes = 0;
-double quantum = 0.8;
 
 
 int is_a_core_available(struct process** running_on_core, int num_cores){
@@ -43,10 +42,18 @@ int is_a_core_available(struct process** running_on_core, int num_cores){
 
 
 void handle_finish(FILE* result, int i , double tempo_final) {
-	processos_finalizados++;
-	int cumpriu = (tempo_final <= running_on_core[i]->deadline) ? 1 : 0;
-	fprintf(result, "%d %s %lf %lf\n", cumpriu, running_on_core[i]->name, tempo_final, tempo_final - running_on_core[i]->t0);
+	printf("\033[0;31m[%.2fs] Processo %s acabou.\n\033[0m", tempo_final, running_on_core[i]->name);
+
+	int cumpriu = ((int)tempo_final <= (int)running_on_core[i]->deadline) ? 1 : 0;
+
+	fprintf(result, "%d %s %d %d\n", 
+			cumpriu, 
+			running_on_core[i]->name, 
+			(int)tempo_final, 
+			(int)tempo_final - (int)running_on_core[i]->t0);
+
 	running_on_core[i] = NULL;
+	processos_finalizados++;
 }
 
 
@@ -150,18 +157,18 @@ struct process* pop_pq(priority_queue *pq) {
 // OPA, ACHO QUE É MELHOR SIMULAR A VIDA REAL, NÉ? QUE TAL O ESCALONADOR CUIDAR DISSO?
 void* dummy_thread(void* arguments) {
 	struct process* p = (struct process*) arguments;
-
 	struct timespec start, now;
 
-
 	while (p->dt > 0) {
-
 		pthread_mutex_lock(&mutex);
-		while (running_on_core[p->cpu_id]!=p)
+
+		// Só sai daqui quando o escalonador colocar este processo em um core
+		while (p->cpu_id == -1 || running_on_core[p->cpu_id] != p) {
 			pthread_cond_wait(&cond, &mutex);
+		}
 
 		while(p->quantum > 0 && p->dt > 0) {
-			pthread_mutex_unlock(&mutex); // libera para o escalonador fazer as coisas dele
+			pthread_mutex_unlock(&mutex); // libera para o escalonador e outras threads
 
 			clock_gettime(CLOCK_MONOTONIC, &start);
 			for(int i = 0; i < 1000; i++) {
@@ -171,23 +178,18 @@ void* dummy_thread(void* arguments) {
 
 			double delta = (now.tv_sec - start.tv_sec) + (now.tv_nsec - start.tv_nsec) / 1e9;
 
-			pthread_mutex_lock(&mutex); // aqui retorna para atualizar os dados
+			pthread_mutex_lock(&mutex); // volta para atualizar dados
 			p->quantum -= delta;
 			p->dt -= delta;
+
+			// Checa se o escalonador removeu a dummy do core durante o processamento
+			if (p->cpu_id == -1 || running_on_core[p->cpu_id] != p) break;
 		}
 
-		if (p->dt <= 0){
-			printf("*** O processo %s acabou.\n", p->name);
-			pthread_cond_signal(&escalonador);
-			pthread_mutex_unlock(&mutex);
-			break;
-
-		}
+		// Avisa o escalonador que parou
 		pthread_cond_signal(&escalonador);
-		// TODO adicionar while aqui
-		pthread_cond_wait(&cond,&mutex);
+		// Se ainda tem trabalho, o loop recomeça e a thread volta a esperar no cond_wait inicial
 		pthread_mutex_unlock(&mutex);
-
 	}
 
 	return NULL;
@@ -208,17 +210,18 @@ void check_arrivals(priority_queue* entrada, priority_queue* ready, double tempo
 
 		push_pq(ready, p);
 
-		printf("[%.2fs] Processo %s chegou.\n", tempo_atual, p->name);
+
+		printf("\033[1;32m[%.2fs] Processo %s chegou.\033[0m\n", tempo_atual, p->name);
 	}
 
 }
 int needs_reschedule(struct process* p, int algo_tipo){
 	switch(algo_tipo){
-		case 0:
-			return p == NULL || p->quantum <= 0 || p->dt <= 0;
 		case 1:
-			return p == NULL || p->quantum <= 0 || p->dt <= 0;
+			return p == NULL || p->dt <= 0;
 		case 2:
+			return p == NULL || p->quantum <= 0 || p->dt <= 0;
+		case 3:
 			return p == NULL || p->quantum <= 0 || p->dt <= 0;
 		default:
 			return 0;
@@ -229,68 +232,89 @@ void handle_preemption(priority_queue* ready, int i, int* total_preemcoes, doubl
 	// Opa, uma preempção
 	// Vale destacar que, se só existir um processo existente, ele será movido para a fila de prontos e, logo em seguida, será colocado na fila de execução novamente.
 	switch (algo_tipo){
-		case 0:
-			break; // Não tem preempção
 		case 1:
-			printf("Preempção do %s em %lf\n", 
-					running_on_core[i]->name,
-					tempo_atual);
+			break; // Não tem preempção
+		case 2:
+			printf("[%.2fs] Preempção do %s\n", 
+					tempo_atual,
+					running_on_core[i]->name);
+			// Tira o núcleo dele
+			running_on_core[i]->cpu_id = -1;
+			running_on_core[i]->last_ready_entry = tempo_atual;
+
 			total_preempcoes++;
 			push_pq(ready, running_on_core[i]);
 			running_on_core[i] = NULL;
 			break;
+		default: break;
 
 	}
 }
 
 void schedule_next(priority_queue* ready, int i, int algo_tipo){
 	switch(algo_tipo){
-		case 0:
+		case 1:
 			if (running_on_core[i] == NULL) {
 				struct process* next = pop_pq(ready);
 				// Achou um núcleo livre!
 				if(next!= NULL){
-					next->cpu_id = i;
 					next->quantum = INT_MAX;
 					running_on_core[i] = next;
+					next->cpu_id = i;
 
-					cpu_set_t cpuset;
-					CPU_ZERO(&cpuset);
-					CPU_SET(i, &cpuset);
-					pthread_setaffinity_np(running_on_core[i]->thread_id, sizeof(cpu_set_t), &cpuset);
 				}
 			}
 			break;
 
-		case 1:	
+		case 2:	
 			if (running_on_core[i] == NULL) {
 				struct process* next = pop_pq(ready);
 				// Achou um núcleo livre!
 				if(next!= NULL){
-					next->cpu_id = i;
-					next->quantum = 0.3;
+					next->quantum = 0.1;
 					running_on_core[i] = next;
+					next->cpu_id = i;
 
-					cpu_set_t cpuset;
-					CPU_ZERO(&cpuset);
-					CPU_SET(i, &cpuset);
-					pthread_setaffinity_np(running_on_core[i]->thread_id, sizeof(cpu_set_t), &cpuset);
 				}
 			}
 			break;
+		case 3:
+
+			if (running_on_core[i] == NULL) {
+				struct process* next = pop_pq(ready);
+				// Achou um núcleo livre!
+				if(next!= NULL){
+					next->quantum = 0.1;
+					running_on_core[i] = next;
+					next->cpu_id = i;
+
+				}
+			}
+			break;
+	}
+
+	if (running_on_core[i] != NULL) {
+		cpu_set_t cpuset;
+		CPU_ZERO(&cpuset);
+		CPU_SET(i, &cpuset);
+		pthread_setaffinity_np(running_on_core[i]->thread_id, sizeof(cpu_set_t), &cpuset);
 
 
-	}}
+	}
+}
 
+// CONSEGUI UNIFICAR OS DOIS. É OS GURI, NÃO ADIANTA
 int init_simulation(int num_cores, struct process processes[], int num_processes, FILE* result, int algo_tipo) {
 	running_on_core = malloc(num_cores * sizeof(struct process*));
 	for (int i = 0; i < num_cores; i++) running_on_core[i] = NULL;
 
 	compare_func cmp_ready;
-	//if (algo_tipo == 1) cmp_ready = compare_round_robin;
-	//else if (algo_tipo == 2) cmp_ready = compare_priority;
-	//else cmp_ready = compare_processes_by_dt;
-	cmp_ready = compare_round_robin;
+
+	if (algo_tipo == 1) cmp_ready = compare_t0;
+	else if (algo_tipo == 2) cmp_ready = compare_round_robin;
+	else if (algo_tipo == 3) cmp_ready = compare_priority;
+	else cmp_ready = compare_processes_by_dt;
+
 	priority_queue* entrada = create_pq(num_processes, compare_t0);
 	priority_queue* ready = create_pq(num_processes, cmp_ready);
 
@@ -311,7 +335,6 @@ int init_simulation(int num_cores, struct process processes[], int num_processes
 		clock_gettime(CLOCK_MONOTONIC, &sim_now);
 		double tempo_atual = (sim_now.tv_sec - sim_start.tv_sec) + 
 			(sim_now.tv_nsec - sim_start.tv_nsec) / 1e9;
-
 		check_arrivals(entrada, ready, tempo_atual); // Não precisa saber o tipo de algoritmo pois é igual para todos
 
 		// Se não tem ninguém rodando ou o processo acabou ou não tem mais quantum
@@ -323,29 +346,32 @@ int init_simulation(int num_cores, struct process processes[], int num_processes
 					if (running_on_core[i]->dt <= 0) {
 						handle_finish(result, i, tempo_atual);
 					} else {
-						running_on_core[i]->last_ready_entry = tempo_atual;
 						handle_preemption(ready, i, &total_preempcoes, tempo_atual,algo_tipo);
 					}
 				}
 
-				// Schedule next
 				schedule_next(ready, i, algo_tipo);
 			}
 		}
+
+
 		pthread_cond_broadcast(&cond);
 
-		// Se a CPU está ociosa, não espera a thread;
-		int cores_ativos = 0;
-		for(int i = 0; i < num_cores; i++) if(running_on_core[i] != NULL) cores_ativos++;
+		// Conta cores livres
+		//int cores_inativos = 0;
+		//for (int i = 0; i < num_cores; i++)
+			//if (running_on_core[i] == NULL)
+				//cores_inativos++;
 
-		if (cores_ativos > 0) {
-			// TODO adicionar while
-			pthread_cond_wait(&escalonador, &mutex);
-		} else {
-			pthread_mutex_unlock(&mutex);
-			usleep(10000); // Espera 10ms antes de checar a entrada de novo (professor tinha citado algo parecido com isso)
-			continue;
-		}
+		// Espera enquanto TODOS os cores estão ocupados
+		//while (cores_inativos == 0 && processos_finalizados < num_processes) {
+			//pthread_cond_wait(&escalonador, &mutex);
+
+			//cores_inativos = 0;
+			//for (int i = 0; i < num_cores; i++)
+				//if (running_on_core[i] == NULL)
+					//cores_inativos++;
+		//}
 
 		pthread_mutex_unlock(&mutex);
 	}
@@ -360,8 +386,12 @@ int init_simulation(int num_cores, struct process processes[], int num_processes
 
 
 int main(int argc, char* argv[]){
+	// Gostei muito de fazer este EP. Durante a metade da implementação, percebi que todos os três algoritmos poderiam ser escritos como se fossem "um só", onde poucas coisas mudavam na implementação, o que explodiu a minha cabeça. :O
+	// Além disso, usei ativamente o Git, o que, depois, permitiu que eu visse a evolução e a rápida virada de chave (no início, eu evoluí pouco, mas chegou uma hora que o código mudava rapidamente em poucos minutos, que foi no dia 30 de Maço, por exemplo :D)
+	// Caso queira ver, aqui está o repositório:
+	// TODO colocar o link do repositório aqui
 
-	int num_processes = atoi(argv[1]);
+	int algo_tipo = atoi(argv[1]);
 	char *trace_path = argv[2];
 	char *result_path = argv[3];
 
@@ -371,7 +401,24 @@ int main(int argc, char* argv[]){
 
 	FILE* trace  = fopen(trace_path, "r");
 	FILE* result  = fopen(result_path, "w");
+
+
+	// CONTAR QUANTOS PROCESSOS EXISTEM
+	int num_processes = 0;
+	char c;
+	// Conta as quebras de linha
+	while ((c = fgetc(trace)) != EOF) {
+		if (c == '\n') num_processes++;
+	}
+	rewind(trace); // Volta para o início do arquivo para ler os dados depois
+		       // PAROU DE CONTAR QUANTOS ARQUIVOS EXISTEM
+
+
+
 	struct process* processes = (struct process*) malloc(num_processes* sizeof(*processes));
+
+
+
 
 
 	for(int i = 0; i < num_processes; i ++){
@@ -385,15 +432,14 @@ int main(int argc, char* argv[]){
 	}
 	fclose(trace);
 	for(int i = 0; i < num_processes; i ++){
-		printf("dt: %lf\n, t0: %d",processes[i].dt, processes[i].t0);
+		printf("dt: %lf, t0: %d\n",processes[i].dt, processes[i].t0);
 	}
 
-	//qsort(processes, num_processes, sizeof(struct process), compare_processes_by_dt);
-	//qsort(processes,num_processes,sizeof(struct process),compare_t0);
+	qsort(processes,num_processes,sizeof(struct process),compare_t0);
 
 	int num_cores = sysconf(_SC_NPROCESSORS_ONLN);
 	//shortest_job_first(num_cores,processes,num_processes,result);
-	init_simulation(num_cores,processes,num_processes,result,0);
+	init_simulation(num_cores,processes,num_processes,result,algo_tipo);
 
 
 
