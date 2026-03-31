@@ -22,7 +22,7 @@ def parse_output(filename):
 
 def plotar_8_graficos():
     algoritmos = ['SJF', 'RR', 'Prioridade']
-    maquinas = ['Máquina A', 'Máquina B']
+    maquinas = ['Maquina A', 'Maquina B']
     entradas = ['esperado', 'inesperado']
     metricas = ['Deadlines Cumpridos', 'Preempções']
 

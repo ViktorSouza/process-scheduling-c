@@ -44,13 +44,13 @@ int is_a_core_available(struct process** running_on_core, int num_cores){
 void handle_finish(FILE* result, int i , double tempo_final) {
 	printf("\033[0;31m[%.2fs] Processo %s acabou.\n\033[0m", tempo_final, running_on_core[i]->name);
 
-	int cumpriu = ((int)tempo_final <= (int)running_on_core[i]->deadline) ? 1 : 0;
+	int cumpriu = (tempo_final <= running_on_core[i]->deadline) ? 1 : 0;
 
-	fprintf(result, "%d %s %d %d\n", 
+	fprintf(result, "%d %s %lf %lf\n", 
 			cumpriu, 
 			running_on_core[i]->name, 
-			(int)tempo_final, 
-			(int)tempo_final - (int)running_on_core[i]->t0);
+			tempo_final, 
+			tempo_final - running_on_core[i]->t0);
 
 	running_on_core[i] = NULL;
 	processos_finalizados++;
@@ -153,6 +153,10 @@ struct process* pop_pq(priority_queue *pq) {
 }
 
 
+void destroy_pq(priority_queue *pq) {
+    free(pq->data);
+    free(pq);
+}
 
 // Código inspirado em https://stackoverflow.com/questions/78153121/how-can-i-make-a-program-run-for-a-given-amount-of-time-on-the-cpu-in-c
 // Isso daqui deve ser uma lista com o nome do processo e o quantum
@@ -238,9 +242,9 @@ void handle_preemption(priority_queue* ready, int i, int* total_preemcoes, doubl
 		case 1:
 			break; // Não tem preempção
 		case 2:
-			printf("[%.2fs] Preempção do %s\n", 
-					tempo_atual,
-					running_on_core[i]->name);
+			//printf("[%.2fs] Preempção do %s\n", 
+			//tempo_atual,
+			//running_on_core[i]->name);
 			// Tira o núcleo dele
 			running_on_core[i]->cpu_id = -1;
 			running_on_core[i]->last_ready_entry = tempo_atual;
@@ -250,9 +254,9 @@ void handle_preemption(priority_queue* ready, int i, int* total_preemcoes, doubl
 			running_on_core[i] = NULL;
 			break;
 		case 3:
-			printf("[%.2fs] Preempção do %s\n", 
-					tempo_atual,
-					running_on_core[i]->name);
+			//printf("[%.2fs] Preempção do %s\n", 
+			//tempo_atual,
+			//running_on_core[i]->name);
 			// Tira o núcleo dele
 			running_on_core[i]->cpu_id = -1;
 			running_on_core[i]->last_ready_entry = tempo_atual;
@@ -294,17 +298,20 @@ void schedule_next(priority_queue* ready, int i, int algo_tipo, double tempo_atu
 			}
 			break;
 		case 3:
-
 			if (running_on_core[i] == NULL) {
 				struct process* next = pop_pq(ready);
 				// Achou um núcleo livre!
 				if(next!= NULL){
-					double folga = next->deadline - tempo_atual;
-					if (folga <= 0) {
-						next->quantum = 0.1; // Se já atrasou, dá um tiquinho de tempo só para ele tentar acabar (já era, irmão, deixa pra os outros aí)
-					} else {
-						next->quantum = folga;
-					}
+					double urgencia = next->deadline - tempo_atual;
+					// Mudei um pouco, pois se tivesse um programa que recebesse 100 segundos de quantum, ia ser paia...
+					// Dá no máximo 0.3s, ou menos se o deadline estiver "na cara"
+					// Ou seja, agora é assim: "Mermão, tu tá muito longe, n tem muuita urgência assim, vai..."
+					// Ou então:
+					// Mermão, tu já passou do prazo, se você TERMINAR já é lucro pra vc, parça
+					// Se não fosse preemptivo, não daria para "deixar de lado" os processos que não atingiram o prazo.
+					if (urgencia > 0.8) next->quantum = 0.5; 
+					else if (urgencia > 0) next->quantum = urgencia;
+					else next->quantum = 0.1;
 					running_on_core[i] = next;
 					next->cpu_id = i;
 
@@ -396,7 +403,14 @@ int init_simulation(int num_cores, struct process processes[], int num_processes
 		pthread_mutex_unlock(&mutex);
 	}
 	fprintf(result, "%d\n", total_preempcoes);
+
 	free(running_on_core);
+	destroy_pq(entrada);
+	destroy_pq(ready);
+
+	for (int i = 0; i < num_processes; i++) {
+    pthread_join(processes[i].thread_id, NULL);
+}
 	return total_preempcoes;
 }
 
