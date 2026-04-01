@@ -29,6 +29,7 @@ pthread_cond_t escalonador;
 struct process** running_on_core = NULL;
 int processos_finalizados = 0;
 int total_preempcoes = 0;
+double tempo_atual_global;
 
 int is_a_core_available(struct process** running_on_core, int num_cores){
 	for(int i = 0; i < num_cores; i++){
@@ -77,13 +78,16 @@ int compare_round_robin(const void *a, const void *b) {
 }
 
 int compare_priority(const void *a, const void *b) {
-	struct process *p1 = (struct process *)a;
-	struct process *p2 = (struct process *)b;
+    struct process *p1 = (struct process *)a;
+    struct process *p2 = (struct process *)b;
 
-	// O que tem o menor deadline absoluto tem maior prioridade (fica no topo do Min-Heap)
-	if (p1->deadline < p2->deadline) return -1;
-	if (p1->deadline > p2->deadline) return 1;
-	return 0;
+    double folga1 = p1->deadline - tempo_atual_global - p1->dt;
+    double folga2 = p2->deadline - tempo_atual_global - p2->dt;
+
+    // Menor folga = maior prioridade (topo do min-heap)
+    if (folga1 < folga2) return -1;
+    if (folga1 > folga2) return 1;
+    return 0;
 }
 
 priority_queue* create_pq(int capacity,compare_func comp) {
@@ -341,16 +345,10 @@ void schedule_next(priority_queue* ready, int i, int algo_tipo, double tempo_atu
 				struct process* next = pop_pq(ready);
 				// Achou um núcleo livre!
 				if(next!= NULL){
-					double urgencia = next->deadline - tempo_atual;
-					// Mudei um pouco, pois se tivesse um programa que recebesse 100 segundos de quantum, ia ser paia...
-					// Dá no máximo 0.3s, ou menos se o deadline estiver "na cara"
-					// Ou seja, agora é assim: "Mermão, tu tá muito longe, n tem muuita urgência assim, vai..."
-					// Ou então:
-					// Mermão, tu já passou do prazo, se você TERMINAR já é lucro pra vc, parça
-					// Se não fosse preemptivo, não daria para "deixar de lado" os processos que não atingiram o prazo.
-					if (urgencia > 1) next->quantum = 1; 
-					else if (urgencia > 0) next->quantum = urgencia;
-					else next->quantum = 0.1;
+					double folga = next->deadline - tempo_atual - next->dt;
+					if (folga > 1) next->quantum = 1;
+					else if (folga > 0) next->quantum = folga;
+					else next->quantum = 0.1; // deadline perdido, mas tenta terminar mesmo assim (mas com menos tempo, já que né....)
 					running_on_core[i] = next;
 					next->cpu_id = i;
 
@@ -422,6 +420,7 @@ int init_simulation(int num_cores, struct process processes[], int num_processes
 					}
 				}
 
+				tempo_atual_global = tempo_atual;
 				schedule_next(ready, i, algo_tipo,tempo_atual);
 			}
 		}
