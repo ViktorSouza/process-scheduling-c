@@ -41,18 +41,24 @@ int is_a_core_available(struct process** running_on_core, int num_cores){
 }
 
 void handle_finish(FILE* result, int i , double tempo_final) {
-	printf("\033[0;31m[%.2fs] Processo %s acabou.\n\033[0m", tempo_final, running_on_core[i]->name);
+    printf("\033[0;31m[%.2fs] Processo %s acabou.\n\033[0m",
+           tempo_final, running_on_core[i]->name);
 
-	int cumpriu = (tempo_final <= running_on_core[i]->deadline) ? 1 : 0;
+    int tempo_final_int = (int)(tempo_final + 0.5);
 
-	fprintf(result, "%d %s %lf %lf\n", 
-			cumpriu, 
-			running_on_core[i]->name, 
-			tempo_final, 
-			tempo_final - running_on_core[i]->t0);
-	running_on_core[i]->cpu_id = -1;
-	running_on_core[i] = NULL;
-	processos_finalizados++;
+    int cumpriu = (tempo_final_int <= running_on_core[i]->deadline) ? 1 : 0;
+
+    int clock_time = tempo_final_int - running_on_core[i]->t0;
+
+    fprintf(result, "%d %s %d %d\n",
+            cumpriu,
+            running_on_core[i]->name,
+            tempo_final_int,
+            clock_time);
+
+    running_on_core[i]->cpu_id = -1;
+    running_on_core[i] = NULL;
+    processos_finalizados++;
 }
 
 // Para o algoritmo 1
@@ -78,16 +84,16 @@ int compare_round_robin(const void *a, const void *b) {
 }
 
 int compare_priority(const void *a, const void *b) {
-    struct process *p1 = (struct process *)a;
-    struct process *p2 = (struct process *)b;
+	struct process *p1 = (struct process *)a;
+	struct process *p2 = (struct process *)b;
 
-    double folga1 = p1->deadline - tempo_atual_global - p1->dt;
-    double folga2 = p2->deadline - tempo_atual_global - p2->dt;
+	double folga1 = p1->deadline - tempo_atual_global - p1->dt;
+	double folga2 = p2->deadline - tempo_atual_global - p2->dt;
 
-    // Menor folga = maior prioridade (topo do min-heap)
-    if (folga1 < folga2) return -1;
-    if (folga1 > folga2) return 1;
-    return 0;
+	// Menor folga = maior prioridade (topo do min-heap)
+	if (folga1 < folga2) return -1;
+	if (folga1 > folga2) return 1;
+	return 0;
 }
 
 priority_queue* create_pq(int capacity,compare_func comp) {
@@ -134,6 +140,13 @@ void sift_down(priority_queue *pq, int idx) {
 	if (smallest != idx) {
 		swap(&pq->data[idx], &pq->data[smallest]);
 		sift_down(pq, smallest);
+	}
+}
+
+void rebuild_heap(priority_queue *pq) {
+	// Sla, acho que deve ser assim
+	for (int i = pq->size / 2 - 1; i >= 0; i--) {
+		sift_down(pq, i);
 	}
 }
 
@@ -208,14 +221,26 @@ void* dummy_thread(void* arguments) {
 
 
 
-int needs_reschedule(struct process* p, int algo_tipo){
+int needs_reschedule(struct process* p, priority_queue* ready,int algo_tipo){
 	switch(algo_tipo){
 		case 1:
 			return p == NULL || p->dt <= 0;
 		case 2:
 			return p == NULL || p->quantum <= 0 || p->dt <= 0;
 		case 3:
-			return p == NULL || p->quantum <= 0 || p->dt <= 0;
+			// Se o quantum acabou, precisa reescalonar
+        if (p->quantum <= 0) return 1;
+        
+        // CHECK DE PREEMPÇÃO:
+        // Se houver alguém na fila, compare a prioridade (folga)
+        if (ready->size > 0) {
+            struct process* melhor_da_fila = ready->data[0];
+            // No seu compare_priority, quem tem menor folga retorna -1 (maior prioridade)
+            if (compare_priority(melhor_da_fila, p) < 0) {
+                return 1; // Preempção! O cara na fila é mais urgente.
+            }
+        }
+	break;
 		default:
 			return 0;
 	}
@@ -407,10 +432,13 @@ int init_simulation(int num_cores, struct process processes[], int num_processes
 			(sim_now.tv_nsec - sim_start.tv_nsec) / 1e9;
 		//check_arrivals(entrada, ready, tempo_atual); // Não precisa saber o tipo de algoritmo pois é igual para todos
 
+		tempo_atual_global = tempo_atual;
+		if (algo_tipo == 3) rebuild_heap(ready); // Apenas para não ser inútil
+
 		// Se não tem ninguém rodando ou o processo acabou ou não tem mais quantum
 		// Nesse caso, temos que atualizar o running para (se para todo)
 		for(int i = 0; i < num_cores; i++){
-			if(needs_reschedule(running_on_core[i], algo_tipo)){
+			if(needs_reschedule(running_on_core[i], ready,algo_tipo)){
 				// Handle preemption
 				if (running_on_core[i] != NULL) {
 					if (running_on_core[i]->dt <= 0) {
@@ -420,7 +448,6 @@ int init_simulation(int num_cores, struct process processes[], int num_processes
 					}
 				}
 
-				tempo_atual_global = tempo_atual;
 				schedule_next(ready, i, algo_tipo,tempo_atual);
 			}
 		}
