@@ -3,7 +3,7 @@
 enum States {RUNNING, READY,FINISHED};
 
 struct process {
-	char name[30];
+	char name[50];
 	int deadline; // Até quando o processo tem que acabar
 	int t0; // Quando o processo entrou
 	double dt; // Quanto tempo real deve ser usado
