@@ -4,7 +4,7 @@
 // Aparentemente, precisa-se disso para o CLOCK_MONOTONIC funcionar.
 #define _GNU_SOURCE
 
-#include "./ep1.h"
+#include "./scheduler.h"
 #include <string.h>
 #include <unistd.h>
 #include <stdio.h>
