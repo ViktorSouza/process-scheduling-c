@@ -1,85 +1,115 @@
-#include <signal.h>
-#include <string.h>
-#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include<signal.h>
-#include<readline/readline.h>
-#include<readline/history.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
 #include <sys/wait.h>
 #include <sys/time.h>
-#include <errno.h>
+#include <readline/readline.h>
+#include <readline/history.h>
 
-
-void exibe_prompt(){
-	char* user = getlogin();
+void exibe_prompt()
+{
+	char *user = getlogin(); // get the user
 	char computer[1024];
 	char dir[1024];
-	gethostname(computer,1024); // Valor grande para tankar o nome do host
-	getcwd(dir, 1024); // o diretorio copiei do pwd que usei embaixo
-	printf("[%s@%s:%s]$ ",user,computer,dir);
+
+	gethostname(computer, 1024);
+	getcwd(dir, 1024); // get current directory
+
+	// required formart: [user@host:dir]
+	printf("[%s@%s:%s]$ ", user, computer, dir);
 }
 
-void leComando(char** comando, char* parametros[]){
-	using_history();
-	char *linha = readline("");
+void leComando(char **linha, char *parametros[])
+{
+	*linha = readline("");
 
-	if (linha && *linha) {
-		add_history(linha); // Adiciona ao histórico para usar as setinhas cima/baixo 
+	if (*linha && **linha)
+	{
+		add_history(*linha); // add to history (so the user can navigate between previous used commands by using the arrow keys)
 	}
-	*comando = strtok(linha, " "); // "Quebra" a string em diversos pedaços, usando o espaço como corte
+
+	if (*linha == NULL)
+		return;
+
+	char *temp = strdup(*linha);
+	char *token = strtok(temp, " ");
 
 	int i = 0;
-	while ((parametros[i] = strtok(NULL, " ")) != NULL) i++;
+	while (token != NULL)
+	{
+		parametros[i++] = token;
+		token = strtok(NULL, " ");
+	}
 	parametros[i] = NULL;
-	// One line para pegar os parâmetros :D
-
-
 }
 
-int main(){
-	static char *variaveisAmbiente[] = { NULL };	
+int main()
+{
+	char *linha;
+	char *parametros[100];
+	char *envp[] = {NULL};
 
-	while (1) {
+	while (1)
+	{
 		exibe_prompt();
-		int status;
+		leComando(&linha, parametros);
 
-		char* parametros[100];
-		parametros[99] = NULL;
-		char* comando;
+		if (linha == NULL)
+			break; // if it's something like Ctrl+D
+		if (parametros[0] == NULL)
+		{
+			free(linha);
+			continue;
+		}
 
+		if (strcmp(parametros[0], "pwd") == 0)
+		{
+			char buf[1024];
+			// Syscall
+			if (getcwd(buf, sizeof(buf)) != NULL)
+				printf("%s\n", buf);
+		}
+		else if (strcmp(parametros[0], "date") == 0 && parametros[1] && strcmp(parametros[1], "+%s") == 0)
+		{
+			struct timeval tv;
+			gettimeofday(&tv, NULL); // syscall to epoch time
+			printf("%ld\n", tv.tv_sec);
+		}
+		else if (strcmp(parametros[0], "kill") == 0)
+		{
+			if (parametros[1] != NULL && parametros[2] != NULL)
+			{
+				int sig = atoi(parametros[1] + 1); // +1 to ignore the char '-'
+				pid_t pid = (pid_t)atoi(parametros[2]);
 
-		leComando(&comando, parametros);
-		if (comando == NULL) continue; // se o comando for vazio, volta para o início do while
-
-		if ((status = fork()) != 0) {
-			/* Codigo do pai */
-			waitpid(-1,&status,0);
-		} else {
-			if(strcmp(comando, "pwd")==0){
-				char buf[100];
-				getcwd(buf, 100);
-				printf("%s\n",buf);
-			}else if(strcmp(comando,"date")==0){ // Isto é, se o comando é epochtime
-				struct timeval tv;
-				gettimeofday(&tv,NULL);
-				printf("%ld\n",tv.tv_sec);
-			}else if(strcmp(comando,"kill") == 0){
-				// TODO implementar
-				if (parametros[0] != NULL && parametros[1] != NULL) {
-					int sig = atoi(parametros[0]+1); // +1 para tirar o -
-					__pid_t pid = atoi(parametros[1]);
-					if(kill(pid,sig)!= 0){
-						int err = errno;
-						printf("imesh: kill: (%d) - %s\n", pid, strerror(err));
-					}
+				if (kill(pid, sig) != 0)
+				{ // Syscall kill
+					fprintf(stderr, "imesh: kill: (%d) - %s\n", pid, strerror(errno));
 				}
 			}
-			else{
-				execve(comando, parametros, variaveisAmbiente);
-			}
-			exit(0);
 		}
+		else
+		{
+			pid_t pid = fork();
+			if (pid == 0)
+			{
+				if (execve(parametros[0], parametros, envp) == -1)
+				{
+					perror("imesh");
+					exit(EXIT_FAILURE);
+				}
+			}
+			else if (pid > 0)
+			{
+				int status;
+				waitpid(pid, &status, 0);
+			}
+		}
+
+		free(linha);
 	}
+
 	return 0;
 }
