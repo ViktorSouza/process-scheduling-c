@@ -1,5 +1,7 @@
 #include <pthread.h>
 
+#ifndef SCHEDULER_H
+#define SCHEDULER_H
 enum States
 {
 	RUNNING,
@@ -38,3 +40,5 @@ struct creator_args
 	priority_queue *ready;
 	struct timespec *sim_start;
 };
+
+#endif

@@ -9,7 +9,7 @@ TARGET_SIM = scheduler
 
 # Arquivos fonte
 SRC_SHELL = ./src/imesh.c
-SRC_SIM = ./src/scheduler.c
+SRC_SIM = ./src/scheduler.c ./src/priority_queue.c
 
 # Regra padrão: gera ambos os executáveis
 all: $(TARGET_SHELL) $(TARGET_SIM)
